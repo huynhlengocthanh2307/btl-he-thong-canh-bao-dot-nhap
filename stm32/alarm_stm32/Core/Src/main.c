@@ -274,7 +274,8 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, ROW1_Pin|ROW2_Pin|ROW3_Pin|ROW4_Pin, GPIO_PIN_SET);
+  HAL_GPIO_WritePin(GPIOB, LED_RED_Pin|ROW1_Pin|ROW2_Pin|ROW3_Pin
+                          |ROW4_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin : PIR_Pin */
   GPIO_InitStruct.Pin = PIR_Pin;
@@ -295,10 +296,10 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : LED_STATUS_Pin ROW1_Pin ROW2_Pin ROW3_Pin
-                           ROW4_Pin */
-  GPIO_InitStruct.Pin = LED_STATUS_Pin|ROW1_Pin|ROW2_Pin|ROW3_Pin
-                          |ROW4_Pin;
+  /*Configure GPIO pins : LED_STATUS_Pin LED_RED_Pin ROW1_Pin ROW2_Pin
+                           ROW3_Pin ROW4_Pin */
+  GPIO_InitStruct.Pin = LED_STATUS_Pin|LED_RED_Pin|ROW1_Pin|ROW2_Pin
+                          |ROW3_Pin|ROW4_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;

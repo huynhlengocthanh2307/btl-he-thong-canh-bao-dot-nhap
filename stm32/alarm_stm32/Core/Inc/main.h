@@ -72,6 +72,8 @@ void Error_Handler(void);
 #define COL4_GPIO_Port GPIOA
 #define LED_STATUS_Pin GPIO_PIN_0
 #define LED_STATUS_GPIO_Port GPIOB
+#define LED_RED_Pin GPIO_PIN_1
+#define LED_RED_GPIO_Port GPIOB
 #define ROW1_Pin GPIO_PIN_12
 #define ROW1_GPIO_Port GPIOB
 #define ROW2_Pin GPIO_PIN_13
