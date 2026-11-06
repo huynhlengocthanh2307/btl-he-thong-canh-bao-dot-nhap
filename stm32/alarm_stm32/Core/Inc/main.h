@@ -57,31 +57,32 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define PIR_Pin GPIO_PIN_0
-#define PIR_GPIO_Port GPIOA
-#define PIR_EXTI_IRQn EXTI0_IRQn
-#define buzzer_Pin GPIO_PIN_1
-#define buzzer_GPIO_Port GPIOA
-#define COL1_Pin GPIO_PIN_4
-#define COL1_GPIO_Port GPIOA
-#define COL2_Pin GPIO_PIN_5
-#define COL2_GPIO_Port GPIOA
-#define COL3_Pin GPIO_PIN_6
-#define COL3_GPIO_Port GPIOA
-#define COL4_Pin GPIO_PIN_7
-#define COL4_GPIO_Port GPIOA
-#define LED_STATUS_Pin GPIO_PIN_0
-#define LED_STATUS_GPIO_Port GPIOB
-#define LED_RED_Pin GPIO_PIN_1
+#define KEY_R1_Pin GPIO_PIN_0
+#define KEY_R1_GPIO_Port GPIOA
+#define KEY_R2_Pin GPIO_PIN_1
+#define KEY_R2_GPIO_Port GPIOA
+#define KEY_R3_Pin GPIO_PIN_2
+#define KEY_R3_GPIO_Port GPIOA
+#define KEY_R4_Pin GPIO_PIN_3
+#define KEY_R4_GPIO_Port GPIOA
+#define PIR_OUT_Pin GPIO_PIN_4
+#define PIR_OUT_GPIO_Port GPIOA
+#define BUZZ_CTRL_Pin GPIO_PIN_1
+#define BUZZ_CTRL_GPIO_Port GPIOB
+#define LED_YEL_Pin GPIO_PIN_10
+#define LED_YEL_GPIO_Port GPIOB
+#define KEY_C1_Pin GPIO_PIN_12
+#define KEY_C1_GPIO_Port GPIOB
+#define KEY_C2_Pin GPIO_PIN_13
+#define KEY_C2_GPIO_Port GPIOB
+#define KEY_C3_Pin GPIO_PIN_14
+#define KEY_C3_GPIO_Port GPIOB
+#define KEY_C4_Pin GPIO_PIN_15
+#define KEY_C4_GPIO_Port GPIOB
+#define LED_RED_Pin GPIO_PIN_8
 #define LED_RED_GPIO_Port GPIOB
-#define ROW1_Pin GPIO_PIN_12
-#define ROW1_GPIO_Port GPIOB
-#define ROW2_Pin GPIO_PIN_13
-#define ROW2_GPIO_Port GPIOB
-#define ROW3_Pin GPIO_PIN_14
-#define ROW3_GPIO_Port GPIOB
-#define ROW4_Pin GPIO_PIN_15
-#define ROW4_GPIO_Port GPIOB
+#define LED_GREEN_Pin GPIO_PIN_9
+#define LED_GREEN_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 
