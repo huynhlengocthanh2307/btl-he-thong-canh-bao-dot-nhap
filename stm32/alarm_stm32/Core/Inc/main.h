@@ -67,6 +67,7 @@ void Error_Handler(void);
 #define KEY_R4_GPIO_Port GPIOA
 #define PIR_OUT_Pin GPIO_PIN_4
 #define PIR_OUT_GPIO_Port GPIOA
+#define PIR_OUT_EXTI_IRQn EXTI4_IRQn
 #define BUZZ_CTRL_Pin GPIO_PIN_1
 #define BUZZ_CTRL_GPIO_Port GPIOB
 #define LED_YEL_Pin GPIO_PIN_10
@@ -81,8 +82,8 @@ void Error_Handler(void);
 #define KEY_C4_GPIO_Port GPIOB
 #define LED_RED_Pin GPIO_PIN_8
 #define LED_RED_GPIO_Port GPIOB
-#define LED_GREEN_Pin GPIO_PIN_9
-#define LED_GREEN_GPIO_Port GPIOB
+#define LED_GRN_Pin GPIO_PIN_9
+#define LED_GRN_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 

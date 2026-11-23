@@ -21,7 +21,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+   #include "app_run.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -94,7 +94,7 @@ int main(void)
   MX_I2C1_Init();
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
-
+  App_Setup();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -104,7 +104,8 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-  }
+  /* USER CODE BEGIN 3 */
+  App_Loop();}
   /* USER CODE END 3 */
 }
 
@@ -234,8 +235,10 @@ static void MX_GPIO_Init(void)
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOA, KEY_R1_Pin|KEY_R2_Pin|KEY_R3_Pin|KEY_R4_Pin, GPIO_PIN_SET);
 
+
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, BUZZ_CTRL_Pin|LED_YEL_Pin|LED_RED_Pin|LED_GREEN_Pin, GPIO_PIN_RESET);
+
+  HAL_GPIO_WritePin(GPIOB, BUZZ_CTRL_Pin|LED_YEL_Pin|LED_RED_Pin|LED_GRN_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pins : KEY_R1_Pin KEY_R2_Pin KEY_R3_Pin KEY_R4_Pin */
   GPIO_InitStruct.Pin = KEY_R1_Pin|KEY_R2_Pin|KEY_R3_Pin|KEY_R4_Pin;
@@ -246,12 +249,12 @@ static void MX_GPIO_Init(void)
 
   /*Configure GPIO pin : PIR_OUT_Pin */
   GPIO_InitStruct.Pin = PIR_OUT_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
   HAL_GPIO_Init(PIR_OUT_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : BUZZ_CTRL_Pin LED_YEL_Pin LED_RED_Pin LED_GREEN_Pin */
-  GPIO_InitStruct.Pin = BUZZ_CTRL_Pin|LED_YEL_Pin|LED_RED_Pin|LED_GREEN_Pin;
+  /*Configure GPIO pins : BUZZ_CTRL_Pin LED_YEL_Pin LED_RED_Pin LED_GRN_Pin */
+  GPIO_InitStruct.Pin = BUZZ_CTRL_Pin|LED_YEL_Pin|LED_RED_Pin|LED_GRN_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -263,13 +266,21 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
+  /* EXTI interrupt init*/
+  HAL_NVIC_SetPriority(EXTI4_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(EXTI4_IRQn);
+
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
-
+#include "events.h"
+void HAL_GPIO_EXTI_Callback(uint16_t pin)
+{
+    if (pin == PIR_OUT_Pin) Event_Post(EVT_PIR, 0);
+}
 /* USER CODE END 4 */
 
 /**
