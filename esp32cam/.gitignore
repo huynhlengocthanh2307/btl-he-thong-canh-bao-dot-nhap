@@ -3,3 +3,6 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# Thong tin bi mat (WiFi, token bot Telegram, PIN) - KHONG commit
+include/secrets.h

@@ -1,19 +1,60 @@
+// ============================================================================
+// ESP32-CAM (AI-Thinker): cầu nối Telegram <-> STM32 + chụp ảnh khi báo động.
+//
+// Giao thức UART với STM32 (UART0, 115200 8N1, mỗi tin là 1 dòng kết thúc '\n'):
+//   STM32 -> ESP32 : ALARM | ARMED | DISARMED
+//   ESP32 -> STM32 : ARM | DISARM
+// UART0 dùng chung cho nạp code/debug và nối STM32 => mặc định KHÔNG in debug
+// (xem DEBUG_SERIAL bên dưới), mọi dòng lạ gửi sang STM32 sẽ bị STM32 bỏ qua.
+//
+// [SỬA 24/11/2026] so với bản cũ (chi tiết + cách tự sửa: esp32cam/README.md):
+//  1. WiFi/token/PIN chuyển sang include/secrets.h (không commit lên GitHub).
+//  2. setup() không còn kẹt vô hạn khi mất WiFi; loop() vẫn đọc STM32 khi offline.
+//  3. Hàng đợi tối đa 8 thông báo, gửi bù khi có mạng (đúng đặc tả 1.6, 2.3).
+//     Ảnh báo động chụp ngay lúc báo động, giữ lại để gửi bù nếu chưa gửi được.
+//  4. Gửi ảnh có đọc phản hồi của Telegram ("ok":true) rồi mới báo thành công.
+//  5. Đọc dòng từ STM32 không chặn (bản cũ readStringUntil có thể đứng 1 giây).
+//  6. Bỏ lệnh Telegram cũ tồn đọng (trước đây "/disarm 1234" gửi từ hôm qua vẫn chạy).
+//  7. Khóa PIN: đếm lại từ 0 sau khi khóa; khóa chỉ chặn /disarm, không chặn /status.
+//  8. Camera: khởi tạo cấu hình đầy đủ, lấy khung hình MỚI (không phải khung cũ trong bộ đệm).
+//  9. Tự khởi động lại nếu mất WiFi quá 5 phút.
+// ============================================================================
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include "esp_camera.h"
 #include <UniversalTelegramBot.h>
 #include <ArduinoJson.h>
+#include "notify_queue.h"
 
-// ================= 1. CẤU HÌNH THÔNG TIN =================
-const char* WIFI_SSID     = "TEN_WIFI_CUA_BAN";
-const char* WIFI_PASSWORD = "MAT_KHAU_WIFI";
+#if __has_include("secrets.h")
+  #include "secrets.h"
+#else
+  #error "Thieu file include/secrets.h. Copy include/secrets.example.h thanh include/secrets.h roi dien WiFi, BOT_TOKEN, MY_CHAT_ID, SYSTEM_PIN."
+#endif
 
-const char* BOT_TOKEN     = "9054067653:AAE0w8aE6wBu4WFRadadI812exWeuloB7nM";
-const char* MY_CHAT_ID    = "9030789244";  // Chỉ nhận lệnh từ ID này
-const char* SYSTEM_PIN    = "1234";                  // Mã PIN mở khóa từ xa
+// ================= 1. CẤU HÌNH =================
+#define DEBUG_SERIAL        0        // 1 = in log ra UART0 (chỉ bật khi nối máy tính, KHÔNG nối STM32)
+#define USE_FLASH           1        // 1 = bật đèn flash GPIO4 khi chụp (chụp ban đêm). Đặt 0 nếu nguồn yếu bị reset
+#define MAX_WRONG_PIN       3        // sai quá số lần này thì khóa /disarm
+#define PIN_LOCK_MS         60000UL  // thời gian khóa /disarm
+#define BOT_POLL_MS         1000UL   // chu kỳ hỏi tin nhắn Telegram
+#define WIFI_RETRY_MS       10000UL  // chu kỳ thử nối lại WiFi
+#define WIFI_REBOOT_MS      300000UL // mất WiFi quá 5 phút thì tự khởi động lại
+#define FLUSH_RETRY_MS      5000UL   // gửi bù thất bại thì đợi bao lâu mới thử lại
+#define LATE_NOTE_AFTER_S   5        // tin trễ hơn số giây này thì ghi chú "(trễ N giây)"
+#define STM_LINE_MAX        32       // độ dài dòng tối đa nhận từ STM32 (STM32 gửi tối đa 15)
+#define PHOTO_CAPTION_MAX   96
+#define MAX_UPDATES_PER_POLL 5       // chống kẹt vòng lặp nếu Telegram trả nhiều tin
+#define MAX_DRAIN_CALLS     30
 
-// ================= 2. KHAI BÁO CHÂN CAMERA (AI-THINKER) =================
+#if DEBUG_SERIAL
+  #define LOG(...) do { Serial.print("# "); Serial.printf(__VA_ARGS__); Serial.print("\r\n"); } while (0)
+#else
+  #define LOG(...) do { } while (0)
+#endif
+
+// ================= 2. CHÂN CAMERA (AI-THINKER) =================
 #define PWDN_GPIO_NUM     32
 #define RESET_GPIO_NUM    -1
 #define XCLK_GPIO_NUM      0
@@ -32,23 +73,67 @@ const char* SYSTEM_PIN    = "1234";                  // Mã PIN mở khóa từ 
 #define HREF_GPIO_NUM     23
 #define PCLK_GPIO_NUM     22
 
-// Đèn Flash LED tích hợp trên board ESP32-CAM (GPIO 4)
-#define FLASH_LED_PIN      4
+#define FLASH_LED_PIN      4   // đèn flash tích hợp
 
-// ================= 3. BIẾN TOÀN CỤC & ĐỐI TƯỢNG =================
+// ================= 3. BIẾN TOÀN CỤC =================
 WiFiClientSecure secured_client;
 UniversalTelegramBot bot(BOT_TOKEN, secured_client);
+NotifyQueue notifyQueue;
 
-unsigned long lastBotCheckTime = 0;
-const unsigned long botInterval = 1000; // Kiểm tra tin nhắn Telegram mỗi 1s
+String currentSystemState = "UNKNOWN";   // cập nhật theo tin từ STM32
+bool   cameraOk = false;
 
-String currentSystemState = "DISARMED"; // Lưu trạng thái nhận từ STM32
-int wrongPinAttempts = 0;
-unsigned long lockUntil = 0;
+// PIN từ xa
+uint8_t  wrongPinAttempts = 0;
+bool     pinLockActive = false;
+uint32_t pinLockUntil = 0;
 
-// ================= 4. CÁC HÀM XỬ LÝ CAMERA =================
-bool initCamera() {
-  camera_config_t config;
+// WiFi
+bool     wifiDown = true;
+uint32_t wifiDownSince = 0;
+uint32_t wifiLastRetry = 0;
+bool     needDrainUpdates = true;        // bỏ lệnh tồn đọng ở lần nối mạng tới
+
+// Bot / gửi bù
+uint32_t lastBotPoll = 0;
+uint32_t lastFlushFail = 0;
+bool     lastFlushFailed = false;
+
+// Ảnh báo động chưa gửi được (giữ 1 ảnh mới nhất)
+uint8_t* pendingPhoto = nullptr;
+size_t   pendingPhotoLen = 0;
+char     pendingPhotoCaption[PHOTO_CAPTION_MAX];
+uint32_t pendingPhotoT = 0;
+
+// Dòng nhận từ STM32
+char    stmLine[STM_LINE_MAX];
+uint8_t stmLen = 0;
+bool    stmOverflow = false;
+
+// ================= 4. TIỆN ÍCH =================
+static bool wifiUp() { return WiFi.status() == WL_CONNECTED; }
+
+// Gửi 1 lệnh cho STM32 (1 dòng kết thúc '\n')
+static void sendToStm(const char* cmd) {
+  Serial.print(cmd);
+  Serial.print('\n');
+}
+
+// Thêm ghi chú trễ nếu tin nằm trong hàng đợi lâu
+static String withAgeNote(const char* text, uint32_t t0) {
+  uint32_t ageS = (millis() - t0) / 1000UL;
+  if (ageS < LATE_NOTE_AFTER_S) return String(text);
+  return String("⏱ (trễ ") + String(ageS) + " giây) " + text;
+}
+
+static String formatUptime() {
+  uint32_t s = millis() / 1000UL;
+  return String(s / 3600UL) + "h " + String((s % 3600UL) / 60UL) + "m";
+}
+
+// ================= 5. CAMERA =================
+static bool initCamera() {
+  camera_config_t config = {};          // [SỬA] xóa về 0, tránh trường rác ở bản driver mới
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
   config.pin_d0 = Y2_GPIO_NUM;
@@ -71,41 +156,60 @@ bool initCamera() {
   config.pixel_format = PIXFORMAT_JPEG;
 
   if (psramFound()) {
-    config.frame_size = FRAMESIZE_VGA; // 640x480 (chụp nét, gửi nhanh)
+    config.frame_size = FRAMESIZE_VGA;          // 640x480
     config.jpeg_quality = 12;
     config.fb_count = 2;
+    config.fb_location = CAMERA_FB_IN_PSRAM;
+    config.grab_mode = CAMERA_GRAB_LATEST;      // [SỬA] luôn lấy khung MỚI NHẤT, không phải khung cũ
   } else {
     config.frame_size = FRAMESIZE_QVGA;
     config.jpeg_quality = 12;
     config.fb_count = 1;
+    config.fb_location = CAMERA_FB_IN_DRAM;
+    config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   }
 
-  esp_err_t err = esp_camera_init(&config);
-  return (err == ESP_OK);
+  return esp_camera_init(&config) == ESP_OK;
 }
 
-// Gửi ảnh trực tiếp từ bộ đệm Camera qua Telegram
-bool sendPhotoToTelegram(const String& caption) {
-  // Nhấp nháy đèn Flash nếu cần trợ sáng
-  // digitalWrite(FLASH_LED_PIN, HIGH); delay(50);
+// Chụp 1 ảnh và sao chép ra vùng nhớ riêng (để còn gửi lại nếu mất mạng).
+// Phải giải phóng bằng free() sau khi dùng.
+static bool capturePhoto(uint8_t** outBuf, size_t* outLen) {
+  if (!cameraOk) return false;
 
-  camera_fb_t * fb = esp_camera_fb_get();
-  // digitalWrite(FLASH_LED_PIN, LOW);
+#if USE_FLASH
+  digitalWrite(FLASH_LED_PIN, HIGH);
+  delay(200);                               // đợi đèn sáng và cảm biến chỉnh sáng
+#endif
+  camera_fb_t* fb = esp_camera_fb_get();    // [SỬA] bỏ 1 khung đầu (thường tối/cũ)
+  if (fb) esp_camera_fb_return(fb);
+  fb = esp_camera_fb_get();
+#if USE_FLASH
+  digitalWrite(FLASH_LED_PIN, LOW);
+#endif
+  if (!fb) { LOG("Khong lay duoc frame"); return false; }
 
-  if (!fb) {
-    Serial.println("Lỗi: Không lấy được frame ảnh từ camera!");
-    return false;
-  }
+  uint8_t* copy = (uint8_t*)(psramFound() ? ps_malloc(fb->len) : malloc(fb->len));
+  if (!copy) { esp_camera_fb_return(fb); LOG("Het bo nho"); return false; }
+  memcpy(copy, fb->buf, fb->len);
+  *outBuf = copy;
+  *outLen = fb->len;
+  esp_camera_fb_return(fb);                 // trả bộ đệm cho driver ngay
+  return true;
+}
 
-  String url = "https://api.telegram.org/bot" + String(BOT_TOKEN) + "/sendPhoto";
-  String boundary = "----ESP32CamBoundary";
-  
+// ================= 6. GỬI ẢNH QUA TELEGRAM =================
+// Trả true CHỈ khi Telegram trả về "ok":true.
+static bool sendPhotoBuf(const uint8_t* buf, size_t len, const String& caption) {
+  if (!wifiUp()) return false;
+
+  secured_client.stop();
   if (!secured_client.connect("api.telegram.org", 443)) {
-    Serial.println("Lỗi: Không kết nối được SSL đến Telegram!");
-    esp_camera_fb_return(fb);
+    LOG("Khong ket noi duoc api.telegram.org");
     return false;
   }
 
+  const String boundary = "----ESP32CamBoundary7MA4YWxk";
   String head = "--" + boundary + "\r\n" +
                 "Content-Disposition: form-data; name=\"chat_id\"\r\n\r\n" +
                 String(MY_CHAT_ID) + "\r\n--" + boundary + "\r\n" +
@@ -114,86 +218,189 @@ bool sendPhotoToTelegram(const String& caption) {
                 "Content-Disposition: form-data; name=\"photo\"; filename=\"intruder.jpg\"\r\n" +
                 "Content-Type: image/jpeg\r\n\r\n";
   String tail = "\r\n--" + boundary + "--\r\n";
+  size_t totalLen = head.length() + len + tail.length();
 
-  uint32_t totalLen = head.length() + fb->len + tail.length();
-
-  secured_client.println("POST /bot" + String(BOT_TOKEN) + "/sendPhoto HTTP/1.1");
-  secured_client.println("Host: api.telegram.org");
-  secured_client.println("Content-Length: " + String(totalLen));
-  secured_client.println("Content-Type: multipart/form-data; boundary=" + boundary);
-  secured_client.println();
+  secured_client.print(String("POST /bot") + BOT_TOKEN + "/sendPhoto HTTP/1.1\r\n");
+  secured_client.print("Host: api.telegram.org\r\n");
+  secured_client.print("Content-Type: multipart/form-data; boundary=" + boundary + "\r\n");
+  secured_client.print("Content-Length: " + String((unsigned long)totalLen) + "\r\n");
+  secured_client.print("Connection: close\r\n\r\n");
   secured_client.print(head);
 
-  // Gửi dữ liệu ảnh theo từng khối 1024 bytes
-  uint8_t *fbBuf = fb->buf;
-  size_t fbLen = fb->len;
-  for (size_t n = 0; n < fbLen; n += 1024) {
-    size_t chunk = (fbLen - n < 1024) ? (fbLen - n) : 1024;
-    secured_client.write(fbBuf + n, chunk);
+  // Gửi ảnh từng khối 1024 byte, có kiểm tra ghi thất bại
+  size_t off = 0;
+  uint32_t lastProgress = millis();
+  while (off < len) {
+    size_t chunk = (len - off < 1024) ? (len - off) : 1024;
+    size_t w = secured_client.write(buf + off, chunk);
+    if (w == 0) {
+      if (millis() - lastProgress > 5000UL) {
+        LOG("Gui anh bi dung giua chung");
+        secured_client.stop();
+        return false;
+      }
+      delay(5);
+      continue;
+    }
+    off += w;
+    lastProgress = millis();
   }
   secured_client.print(tail);
-  
-  esp_camera_fb_return(fb); // Giải phóng RAM ngay lập tức!
-  Serial.println(">> Đã gửi ảnh thành công qua Telegram!");
-  return true;
+
+  // [SỬA] Đọc phản hồi, chỉ coi là thành công khi Telegram báo "ok":true
+  bool ok = false;
+  String resp;
+  uint32_t deadline = millis() + 10000UL;
+  while (millis() < deadline) {
+    while (secured_client.available()) {
+      char c = (char)secured_client.read();
+      if (resp.length() < 600) resp += c;
+    }
+    if (resp.indexOf("\"ok\":true") >= 0)  { ok = true; break; }
+    if (resp.indexOf("\"ok\":false") >= 0) { break; }
+    if (!secured_client.connected() && !secured_client.available()) break;
+    delay(10);
+  }
+  secured_client.stop();
+  LOG("sendPhoto: %s", ok ? "OK" : "THAT BAI");
+  return ok;
 }
 
-// ================= 5. XỬ LÝ LỆNH TELEGRAM =================
-void handleTelegramMessages(int numNewMessages) {
+static void clearPendingPhoto() {
+  if (pendingPhoto) { free(pendingPhoto); pendingPhoto = nullptr; }
+  pendingPhotoLen = 0;
+}
+
+// Giữ ảnh (chuyển quyền sở hữu vùng nhớ) để gửi bù; thay ảnh cũ nếu có.
+static void keepPendingPhoto(uint8_t* buf, size_t len, const char* caption) {
+  clearPendingPhoto();
+  pendingPhoto = buf;
+  pendingPhotoLen = len;
+  strncpy(pendingPhotoCaption, caption, PHOTO_CAPTION_MAX - 1);
+  pendingPhotoCaption[PHOTO_CAPTION_MAX - 1] = '\0';
+  pendingPhotoT = millis();
+}
+
+// ================= 7. THÔNG BÁO (CÓ HÀNG ĐỢI GỬI BÙ) =================
+static bool sendNow(const String& text) {
+  return wifiUp() && bot.sendMessage(MY_CHAT_ID, text, "");
+}
+
+// Gửi tin báo; nếu chưa gửi được (hoặc đang có tin chờ để giữ đúng thứ tự) thì xếp hàng.
+static void notify(const String& text) {
+  if (notifyQueue.size() == 0 && sendNow(text)) return;
+  if (notifyQueue.push(text.c_str(), millis())) {
+    LOG("Hang doi day, bo tin cu nhat");
+  }
+}
+
+// Gửi bù các tin và ảnh đang chờ. Gọi trong loop() khi có WiFi.
+static void flushPending() {
+  if (!wifiUp()) return;
+  if (lastFlushFailed && millis() - lastFlushFail < FLUSH_RETRY_MS) return;
+
+  NotifyItem it;
+  while (notifyQueue.peek(it)) {
+    if (!sendNow(withAgeNote(it.text, it.t_ms))) {
+      lastFlushFailed = true; lastFlushFail = millis();
+      return;
+    }
+    notifyQueue.pop();
+  }
+
+  if (pendingPhoto) {
+    if (!sendPhotoBuf(pendingPhoto, pendingPhotoLen,
+                      withAgeNote(pendingPhotoCaption, pendingPhotoT))) {
+      lastFlushFailed = true; lastFlushFail = millis();
+      return;
+    }
+    clearPendingPhoto();
+  }
+  lastFlushFailed = false;
+}
+
+// Chụp ảnh và gửi; nếu gửi chưa được và keepIfFail thì giữ lại gửi bù.
+static bool captureAndSend(const char* caption, bool keepIfFail) {
+  uint8_t* buf = nullptr;
+  size_t len = 0;
+  if (!capturePhoto(&buf, &len)) return false;
+
+  if (sendPhotoBuf(buf, len, String(caption))) {
+    free(buf);
+    return true;
+  }
+  if (keepIfFail) keepPendingPhoto(buf, len, caption);   // giữ lại, giữ quyền sở hữu buf
+  else free(buf);
+  return false;
+}
+
+// ================= 8. LỆNH TELEGRAM =================
+static bool pinLocked() {
+  if (pinLockActive && (int32_t)(millis() - pinLockUntil) >= 0) {
+    pinLockActive = false;                  // hết thời gian khóa
+  }
+  return pinLockActive;
+}
+
+static void handleTelegramMessages(int numNewMessages) {
   for (int i = 0; i < numNewMessages; i++) {
     String chat_id = String(bot.messages[i].chat_id);
     String text    = bot.messages[i].text;
+    text.trim();
 
-    // Lọc bảo mật: Bỏ qua nếu không phải chính chủ
+    // Chỉ nhận lệnh từ đúng chủ
     if (chat_id != MY_CHAT_ID) {
-      Serial.println("Cảnh báo: Có tin nhắn từ Chat ID lạ: " + chat_id);
+      LOG("Tin tu chat id la: %s", chat_id.c_str());
       continue;
     }
-
-    // Kiểm tra khóa tạm thời do nhập sai PIN
-    if (millis() < lockUntil) {
-      long remainSec = (lockUntil - millis()) / 1000;
-      bot.sendMessage(chat_id, "⚠️ Bàn phím từ xa đang bị tạm khóa. Vui lòng chờ " + String(remainSec) + " giây.", "");
-      continue;
-    }
-
-    Serial.println("Lệnh nhận từ Telegram: " + text);
+    LOG("Lenh: %s", text.c_str());
 
     if (text == "/arm") {
-      // Gửi lệnh ARM sang STM32 qua UART
-      Serial.println("ARM");
-      bot.sendMessage(chat_id, "🛡️ Đã gửi lệnh BẬT CANH GÁC (ARM) đến STM32.", "");
+      sendToStm("ARM");
+      bot.sendMessage(chat_id, "🛡️ Đã gửi lệnh BẬT CANH GÁC (ARM) đến STM32. Trạng thái thật sẽ được báo lại khi STM32 xác nhận.", "");
     }
     else if (text.startsWith("/disarm")) {
-      // Cú pháp: /disarm 1234
-      String inputPin = text.substring(8);
+      // [SỬA] Cú pháp: /disarm 1234. Khóa chỉ áp dụng cho lệnh này.
+      if (pinLocked()) {
+        long remainSec = (long)((pinLockUntil - millis()) / 1000UL);
+        bot.sendMessage(chat_id, "⚠️ Lệnh /disarm đang tạm khóa. Vui lòng chờ " + String(remainSec) + " giây.", "");
+        continue;
+      }
+      String inputPin = text.substring(7);
       inputPin.trim();
 
       if (inputPin == SYSTEM_PIN) {
         wrongPinAttempts = 0;
-        // Gửi lệnh DISARM sang STM32 qua UART
-        Serial.println("DISARM");
+        sendToStm("DISARM");
         bot.sendMessage(chat_id, "✅ Mật khẩu đúng. Đã gửi lệnh TẮT CANH GÁC (DISARM) đến STM32.", "");
       } else {
         wrongPinAttempts++;
-        if (wrongPinAttempts >= 3) {
-          lockUntil = millis() + 60000; // Khóa 60 giây
-          bot.sendMessage(chat_id, "❌ Nhập sai PIN 3 lần! Tạm khóa lệnh điều khiển 60 giây.", "");
+        if (wrongPinAttempts >= MAX_WRONG_PIN) {
+          pinLockActive = true;
+          pinLockUntil = millis() + PIN_LOCK_MS;
+          wrongPinAttempts = 0;             // [SỬA] đếm lại từ 0 sau khi khóa
+          bot.sendMessage(chat_id, "❌ Nhập sai PIN " + String(MAX_WRONG_PIN) + " lần! Tạm khóa lệnh /disarm " + String(PIN_LOCK_MS / 1000UL) + " giây.", "");
         } else {
-          bot.sendMessage(chat_id, "❌ Sai mã PIN! (Lần " + String(wrongPinAttempts) + "/3). Cú pháp: /disarm <PIN>", "");
+          bot.sendMessage(chat_id, "❌ Sai mã PIN! (Lần " + String(wrongPinAttempts) + "/" + String(MAX_WRONG_PIN) + "). Cú pháp: /disarm <PIN>", "");
         }
       }
     }
     else if (text == "/photo") {
       bot.sendMessage(chat_id, "📸 Đang chụp ảnh, vui lòng đợi vài giây...", "");
-      sendPhotoToTelegram("Ảnh chụp theo yêu cầu qua lệnh /photo");
+      if (!captureAndSend("Ảnh chụp theo yêu cầu (/photo)", false)) {
+        bot.sendMessage(chat_id, "⚠️ Không chụp hoặc không gửi được ảnh. Thử lại sau.", "");
+      }
     }
     else if (text == "/status") {
-      String statusMsg = "📊 TRẠNG THÁI HỆ THỐNG:\n";
-      statusMsg += "• Trạng thái hiện tại: " + currentSystemState + "\n";
-      statusMsg += "• WiFi: Kết nối tốt (" + WiFi.SSID() + ")\n";
-      statusMsg += "• IP: " + WiFi.localIP().toString();
-      bot.sendMessage(chat_id, statusMsg, "");
+      String s = "📊 TRẠNG THÁI HỆ THỐNG:\n";
+      s += "• Canh gác (từ STM32): " + currentSystemState + "\n";
+      s += "• WiFi: " + WiFi.SSID() + " (" + String(WiFi.RSSI()) + " dBm)\n";
+      s += "• IP: " + WiFi.localIP().toString() + "\n";
+      s += "• Camera: " + String(cameraOk ? "OK" : "LỖI") + "\n";
+      s += "• Tin chờ gửi bù: " + String(notifyQueue.size()) + "/" + String(NQ_CAPACITY);
+      s += (pendingPhoto ? " (+1 ảnh)" : "") + String("\n");
+      s += "• Hoạt động: " + formatUptime();
+      bot.sendMessage(chat_id, s, "");
     }
     else {
       String help = "🤖 DANH SÁCH LỆNH:\n";
@@ -206,78 +413,152 @@ void handleTelegramMessages(int numNewMessages) {
   }
 }
 
-// ================= 6. XỬ LÝ DỮ LIỆU TỪ STM32 (UART) =================
-void checkUartFromSTM32() {
-  if (Serial.available()) {
-    String line = Serial.readStringUntil('\n');
-    line.trim();
+// Bỏ qua mọi lệnh tồn đọng trên Telegram. Trả về số tin đã bỏ.
+// [SỬA] Bản cũ chạy cả lệnh cũ tồn đọng (vd "/disarm 1234" gửi từ hôm qua).
+static int drainOldUpdates() {
+  int total = 0;
+  for (int i = 0; i < MAX_DRAIN_CALLS; i++) {
+    int n = bot.getUpdates(bot.last_message_received + 1);
+    if (n <= 0) break;
+    total += n;
+  }
+  return total;
+}
 
-    if (line.length() > 0) {
-      if (line == "ALARM") {
-        currentSystemState = "ALARM";
-        bot.sendMessage(MY_CHAT_ID, "🚨🚨 CẢNH BÁO ĐỘT NHẬP! Phát hiện xâm nhập trái phép!", "");
-        sendPhotoToTelegram("🚨 ẢNH CHỤP KẺ ĐỘT NHẬP TẠI THỜI ĐIỂM BÁO ĐỘNG!");
-      } 
-      else if (line == "ARMED") {
-        currentSystemState = "ARMED";
-        bot.sendMessage(MY_CHAT_ID, "🛡️ Hệ thống đã chuyển sang trạng thái: CANH GÁC (ARMED).", "");
-      } 
-      else if (line == "DISARMED") {
-        currentSystemState = "DISARMED";
-        bot.sendMessage(MY_CHAT_ID, "🟢 Hệ thống đã chuyển sang trạng thái: ĐÃ TẮT CANH GÁC (DISARMED).", "");
+// ================= 9. DỮ LIỆU TỪ STM32 (UART) =================
+static void handleStmLine(const char* line) {
+  if (strcmp(line, "ALARM") == 0) {
+    currentSystemState = "ALARM";
+    // Chụp NGAY lúc báo động (trước khi gửi chữ) để ảnh đúng thời điểm đột nhập
+    uint8_t* buf = nullptr;
+    size_t len = 0;
+    bool got = capturePhoto(&buf, &len);
+
+    notify("🚨🚨 CẢNH BÁO ĐỘT NHẬP! Phát hiện xâm nhập trái phép!");
+
+    if (got) {
+      const char* cap = "🚨 ẢNH CHỤP TẠI THỜI ĐIỂM BÁO ĐỘNG!";
+      if (notifyQueue.size() == 0 && sendPhotoBuf(buf, len, String(cap))) {
+        free(buf);
+      } else {
+        keepPendingPhoto(buf, len, cap);    // gửi bù khi có mạng
       }
+    } else {
+      notify("⚠️ Không chụp được ảnh từ camera.");
     }
   }
+  else if (strcmp(line, "ARMED") == 0) {
+    currentSystemState = "ARMED";
+    notify("🛡️ Hệ thống đã chuyển sang trạng thái: CANH GÁC (ARMED).");
+  }
+  else if (strcmp(line, "DISARMED") == 0) {
+    currentSystemState = "DISARMED";
+    notify("🟢 Hệ thống đã chuyển sang trạng thái: ĐÃ TẮT CANH GÁC (DISARMED).");
+  }
+  // Dòng lạ: bỏ qua
 }
 
-// ================= 7. SETUP & LOOP =================
-void setup() {
-  // Giao tiếp UART với máy tính / STM32 tốc độ 115200
-  Serial.begin(115200);
-  pinMode(FLASH_LED_PIN, OUTPUT);
-  digitalWrite(FLASH_LED_PIN, LOW);
-
-  // Khởi động Camera
-  if (!initCamera()) {
-    Serial.println("Lỗi: Khởi tạo Camera thất bại!");
-  } else {
-    Serial.println("Camera OV2640 khởi tạo thành công.");
+// [SỬA] Đọc không chặn, ghép từng byte thành dòng
+static void checkUartFromSTM32() {
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      if (!stmOverflow && stmLen > 0) {
+        stmLine[stmLen] = '\0';
+        handleStmLine(stmLine);
+      }
+      stmLen = 0;
+      stmOverflow = false;
+      continue;
+    }
+    if (stmLen < STM_LINE_MAX - 1) stmLine[stmLen++] = c;
+    else stmOverflow = true;               // dòng quá dài: hủy cả dòng
   }
-
-  // Kết nối WiFi
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.print("Đang kết nối WiFi");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-  Serial.println("\nWiFi đã kết nối! IP: " + WiFi.localIP().toString());
-
-  // Bỏ qua kiểm tra chứng chỉ SSL để tiết kiệm bộ nhớ & xử lý nhanh
-  secured_client.setInsecure();
-
-  // Gửi thông báo khởi động lên Telegram
-  bot.sendMessage(MY_CHAT_ID, "🚀 ESP32-CAM đã sẵn sàng! Gõ /status hoặc /photo để kiểm tra.", "");
 }
 
-void loop() {
-  // Tự động kết nối lại nếu mất WiFi
-  if (WiFi.status() != WL_CONNECTED) {
-    WiFi.reconnect();
-    delay(500);
+// ================= 10. WIFI (KHÔNG CHẶN) =================
+static void manageWifi() {
+  uint32_t now = millis();
+  if (wifiUp()) {
+    if (wifiDown) {
+      wifiDown = false;
+      needDrainUpdates = true;             // vừa có lại mạng: bỏ lệnh tồn đọng
+      LOG("WiFi da ket noi, IP %s", WiFi.localIP().toString().c_str());
+    }
     return;
   }
 
-  // 1. Lắng nghe UART từ STM32 gửi sang
+  if (!wifiDown) {                         // vừa mất mạng
+    wifiDown = true;
+    wifiDownSince = now;
+    wifiLastRetry = now;
+    LOG("Mat WiFi");
+  }
+  if (now - wifiLastRetry >= WIFI_RETRY_MS) {
+    wifiLastRetry = now;
+    WiFi.disconnect();
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  }
+  if (now - wifiDownSince >= WIFI_REBOOT_MS) {
+    ESP.restart();                         // treo mạng quá lâu: khởi động lại cho sạch
+  }
+}
+
+// ================= 11. SETUP & LOOP =================
+void setup() {
+  Serial.begin(115200);                    // UART0: nối STM32 (và máy tính khi nạp code)
+  pinMode(FLASH_LED_PIN, OUTPUT);
+  digitalWrite(FLASH_LED_PIN, LOW);
+
+  cameraOk = initCamera();
+  LOG("Camera: %s", cameraOk ? "OK" : "LOI");
+
+  secured_client.setInsecure();            // bỏ kiểm tra chứng chỉ (tiết kiệm RAM); xem README
+
+  // [SỬA] Không chờ vô hạn: vòng loop() tự lo nối WiFi, vẫn nhận tin STM32 khi offline
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  wifiDown = true;
+  wifiDownSince = millis();
+  wifiLastRetry = millis();
+
+  // Chưa có mạng thì tin này nằm trong hàng đợi, tự gửi khi nối được WiFi
+  notify(String("🚀 ESP32-CAM đã sẵn sàng! Camera: ") + (cameraOk ? "OK" : "LỖI") +
+         ". Gõ /status hoặc /photo để kiểm tra.");
+}
+
+void loop() {
+  // 1. Luôn lắng nghe STM32, kể cả khi mất WiFi (báo động vẫn được ghi nhận)
   checkUartFromSTM32();
 
-  // 2. Định kỳ kiểm tra tin nhắn từ Telegram Bot (Non-blocking)
-  if (millis() - lastBotCheckTime > botInterval) {
-    int numNewMessages = bot.getUpdates(bot.last_message_received + 1);
-    while (numNewMessages) {
-      handleTelegramMessages(numNewMessages);
-      numNewMessages = bot.getUpdates(bot.last_message_received + 1);
+  // 2. Giữ kết nối WiFi (không chặn)
+  manageWifi();
+
+  if (!wifiUp()) return;
+
+  // 3. Có mạng: gửi bù, bỏ lệnh tồn đọng, rồi hỏi tin nhắn mới
+  flushPending();
+
+  if (needDrainUpdates) {
+    int skipped = drainOldUpdates();
+    needDrainUpdates = false;
+    lastBotPoll = millis();
+    if (skipped > 0) {
+      notify("ℹ️ Đã bỏ qua " + String(skipped) + " lệnh nhận lúc ESP32 chưa/không online (để an toàn). Nếu cần, hãy gửi lại.");
     }
-    lastBotCheckTime = millis();
+    return;
+  }
+
+  if (millis() - lastBotPoll >= BOT_POLL_MS) {
+    lastBotPoll = millis();
+    int n = bot.getUpdates(bot.last_message_received + 1);
+    for (int guard = 0; n > 0 && guard < MAX_UPDATES_PER_POLL; guard++) {
+      handleTelegramMessages(n);
+      checkUartFromSTM32();                // không để mất tin STM32 trong lúc xử lý lệnh
+      n = bot.getUpdates(bot.last_message_received + 1);
+    }
   }
 }
