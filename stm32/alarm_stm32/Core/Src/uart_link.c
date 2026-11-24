@@ -2,15 +2,14 @@
  * Lien lac STM32 <-> ESP32-CAM qua USART1 (PA9 = TX, PA10 = RX), 115200 8N1.
  * Ban HAL: USART1 do CubeMX cau hinh (huart1), nhan bang HAL_UART_Receive_IT
  * tung byte. Khung tin: mot dong ket thuc bang '\n'.
- *   ESP32 -> STM32 : ARM, "DISARM <PIN>" (vd "DISARM 1234"), PHOTO
- *   STM32 -> ESP32 : ALARM, ARMED, DISARMED, PINBAD
+ *   ESP32 -> STM32 : ARM, DISARM, PHOTO, va (tuy chon) "DISARM <PIN>" (vd "DISARM 1234")
+ *   STM32 -> ESP32 : ALARM, ARMED, DISARMED, PINBAD (chi khi dung "DISARM <PIN>")
  *
- * [SUA 24/11/2026] Lenh tat canh gac tu xa gio KEM PIN va do STM32 kiem tra
- *   bang chinh mat khau keypad (mot nguon duy nhat, doi PIN o keypad thi
- *   Telegram cung dung PIN moi). Chuoi "DISARM" tran (khong PIN) bi bo qua.
- *   Sai PIN -> phat EVT_REMOTE_PINBAD (state machine gui "PINBAD\n" lai cho ESP32).
- *   Sai REMOTE_PIN_MAX_FAIL lan lien tiep -> khoa lenh tu xa REMOTE_PIN_LOCK_MS
- *   (lop phong thu thu hai, ben canh viec khoa o ESP32).
+ * [SUA 24/11/2026] Ho tro them "DISARM <PIN>": STM32 tu kiem tra PIN bang chinh mat khau
+ *   keypad (mot nguon PIN duy nhat). Sai PIN -> phat EVT_REMOTE_PINBAD (state machine gui
+ *   "PINBAD\n" cho ESP32). Sai REMOTE_PIN_MAX_FAIL lan lien tiep -> khoa lenh tu xa
+ *   REMOTE_PIN_LOCK_MS. "DISARM" tran van duoc nhan de TUONG THICH firmware ESP32 hien tai;
+ *   dat REMOTE_DISARM_REQUIRES_PIN = 1 trong app_config.h de tat che do tuong thich.
  *
  * CubeMX: USART1 Asynchronous, 115200, 8 bit, no parity, 1 stop,
  *         bat "USART1 global interrupt" trong tab NVIC.
@@ -67,9 +66,12 @@ static void remote_disarm(const char *pin)
 static void parse_line(const char *s)
 {
     if      (strcmp(s, "ARM")    == 0) Event_Post(EVT_REMOTE_ARM,    0);
-    else if (strncmp(s, "DISARM ", 7) == 0) remote_disarm(s + 7);   /* [SUA] phai co PIN */
+    else if (strncmp(s, "DISARM ", 7) == 0) remote_disarm(s + 7);   /* [SUA] co PIN: STM32 kiem tra */
+#if !REMOTE_DISARM_REQUIRES_PIN
+    else if (strcmp(s, "DISARM") == 0) Event_Post(EVT_REMOTE_DISARM, 0); /* tuong thich ESP32 hien tai (ESP32 tu kiem tra PIN) */
+#endif
     else if (strcmp(s, "PHOTO")  == 0) Event_Post(EVT_REMOTE_PHOTO,  0);
-    /* chuoi la (ke ca "DISARM" tran): bo qua */
+    /* chuoi la: bo qua */
 }
 
 /* Ghep tung byte thanh dong. Chay nhanh, goi tu callback ngat. */

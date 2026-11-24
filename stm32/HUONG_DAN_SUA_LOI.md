@@ -26,7 +26,6 @@ T5 (sai 3 lần → khóa + ALARM, nhập đúng khi đang khóa vẫn không t�
 3. Muốn đưa vào `main`: tạo Pull Request từ `sua-loi-build` trên GitHub rồi Merge.
 
 ## Chưa sửa (ngoài phạm vi lần này) — ĐÃ XỬ LÝ Ở ĐỢT 2 BÊN DƯỚI, xem phần cuối
-- ESP32-CAM: token bot Telegram đang nằm trong `main.cpp` (nên tạo token mới và để ngoài repo), WiFi còn là chuỗi mẫu, `setup()` kẹt nếu mất WiFi, chưa có hàng đợi gửi bù, UART dùng chung với log debug.
 - Mật khẩu chưa lưu Flash; PIN từ xa trên ESP32 (`1234`) và PIN trên STM32 là hai nơi riêng.
 - ENTRY_DELAY và ARMED cùng đèn vàng (chưa nháy).
 
@@ -42,7 +41,7 @@ Mọi chỗ sửa đều có chú thích `[SUA dot 2]` hoặc `[SUA]` trong file
 | 7 | `STM32F103C8TX_FLASH.ld` | Ở commit `sualan2` bộ nhớ bị đổi nhầm từ RAM 20K / FLASH 64K thành **RAM 10K / FLASH 32K** (thông số chip C6, không phải C8T6): chỉ dùng được nửa bộ nhớ, firmware lớn hơn 32K sẽ không link được | Đặt lại `RAM = 20K`, `FLASH = 63K` (chừa 1 KB cuối cho PIN). Sau khi Pull nhớ **Clean + Build**. Nếu CubeMX sinh lại làm file này đổi về 10K/32K, kiểm tra lại chip trong `.ioc` phải là STM32F103C8Tx |
 | 8 | `Src/pin_store.c`, `Inc/pin_store.h` (mới), `Src/password.c` | Mật khẩu cố định `1234` trong code, đổi xong reset là mất | Lưu PIN vào trang Flash cuối `0x0800FC00` (magic + checksum, đọc lại kiểm tra). `Password_Init` nạp PIN đã lưu; không có thì dùng `1234`. Dùng driver HAL Flash đã có sẵn trong project (`HAL_FLASH_MODULE_ENABLED` đã bật) |
 | 9 | `Src/app_state.c`, `Inc/app_state.h`, `Inc/app_config.h` | Chưa đổi được PIN | Phím `C` ở DISARMED: PIN cũ → PIN mới → nhập lại. Thêm 3 trạng thái `ST_CHPIN_*`. Sai PIN cũ 3 lần khóa 60 s; 30 s không bấm tự hủy; thoát không gửi `DISARMED` lên Telegram (tránh spam) |
-| 10 | `Src/uart_link.c`, `Src/app_state.c`, `Inc/events.h`, `Inc/module_api.h`, `Src/password.c` | PIN từ xa tách riêng ở ESP32, lệch với keypad | ESP32 gửi `DISARM <PIN>`; `uart_link.c` gọi `Password_Check()` (không đổi trạng thái, an toàn trong ngắt). Sai thì phát `EVT_REMOTE_PINBAD`, state machine gửi `PINBAD\n`. Sai 3 lần STM32 khóa lệnh tắt từ xa 60 s. `DISARM` trần bị bỏ qua |
+| 10 | `Src/uart_link.c`, `Src/app_state.c`, `Inc/events.h`, `Inc/module_api.h`, `Src/password.c` | PIN từ xa tách riêng ở ESP32, lệch với keypad | ESP32 có thể gửi `DISARM <PIN>`; `uart_link.c` gọi `Password_Check()` (không đổi trạng thái, an toàn trong ngắt). Sai thì phát `EVT_REMOTE_PINBAD`, state machine gửi `PINBAD\n`. Sai 3 lần STM32 khóa lệnh tắt từ xa 60 s. `DISARM` trần vẫn được nhận (tương thích ESP32 hiện tại), muốn chặt hơn đặt `REMOTE_DISARM_REQUIRES_PIN 1` |
 | 11 | `Src/watchdog.c`, `Inc/watchdog.h` (mới), `Src/app_run.c` | Chưa có watchdog (đặc tả 1.5) | IWDG ghi thanh ghi trực tiếp (không cần bật module trong CubeMX), ~8 s, tự dừng khi debug dừng ở breakpoint. `Wdg_Init()` cuối `App_Setup()`, `Wdg_Kick()` đầu mỗi `App_Loop()` |
 | 12 | `Src/app_state.c`, `Inc/app_config.h` | ENTRY_DELAY và ARMED cùng đèn vàng sáng đứng yên, không phân biệt được | EXIT_DELAY nháy chậm (500 ms), ENTRY_DELAY nháy nhanh (150 ms), ARMED sáng đứng yên. Chỉnh ở `BLINK_*_MS` |
 | 13 | `Src/lcd_i2c.c` | LCD bị rút/lỗi I2C: mỗi byte chờ tới 50 ms nên một lần in LCD có thể treo > 1 giây, kể cả báo động bị chậm | Gặp lỗi I2C thì bỏ qua mọi lệnh ghi LCD trong 2 s rồi thử lại |
@@ -50,8 +49,8 @@ Mọi chỗ sửa đều có chú thích `[SUA dot 2]` hoặc `[SUA]` trong file
 ## Cần làm khi nạp lên mạch (đợt 2)
 1. **Clean + Build** lại hoàn toàn (file `.ld` đổi). Kiểm tra bảng Build Analyzer: Flash ≤ 63 KB, RAM ≤ 20 KB.
 2. Thử đổi PIN: DISARMED → `C` → `1234#` → `5678#` → `5678#` → rút điện, cấp lại → dùng `5678` để tắt.
-3. Cập nhật firmware ESP32-CAM cùng lúc (giao thức `DISARM <PIN>` / `PINBAD` mới): ESP32 cũ gửi `DISARM` trần sẽ **không** tắt được canh gác nữa.
+3. Firmware ESP32-CAM hiện tại (gửi `DISARM` trần) vẫn chạy bình thường. Khi nhóm ESP32 đổi sang `DISARM <PIN>`/`PINBAD`, có thể bật `REMOTE_DISARM_REQUIRES_PIN 1`.
 4. Nếu trang Flash cuối đang bị chương trình dùng (firmware > 63 KB) thì linker báo lỗi tràn FLASH, lúc đó giảm kích thước code hoặc đổi vị trí lưu PIN (`PIN_STORE_ADDR` trong `pin_store.c` và `LENGTH` trong `.ld`).
 
 ## Kiểm tra đã làm (đợt 2)
-Biên dịch toàn bộ code ứng dụng trên máy tính với HAL giả (Flash và watchdog mô phỏng) và chạy 54 kiểm tra, **đều đạt**: nháy đèn đúng nhịp, `DISARM <PIN>` đúng/sai/thiếu số/khóa/hết khóa, đổi PIN (đúng, không khớp, hủy, quá giờ, sai PIN cũ 3 lần, lỗi ghi Flash), PIN còn sau mô phỏng mất điện, LCD lỗi không làm chậm. `pin_store.c` và `watchdog.c` chỉ kiểm tra được cú pháp và các API HAL có trong project; **chưa chạy trên chip thật**.
+Biên dịch toàn bộ code ứng dụng trên máy tính với HAL giả (Flash và watchdog mô phỏng) và chạy 55 kiểm tra, **đều đạt**: nháy đèn đúng nhịp, `DISARM <PIN>` đúng/sai/thiếu số/khóa/hết khóa, đổi PIN (đúng, không khớp, hủy, quá giờ, sai PIN cũ 3 lần, lỗi ghi Flash), PIN còn sau mô phỏng mất điện, LCD lỗi không làm chậm. `pin_store.c` và `watchdog.c` chỉ kiểm tra được cú pháp và các API HAL có trong project; **chưa chạy trên chip thật**.

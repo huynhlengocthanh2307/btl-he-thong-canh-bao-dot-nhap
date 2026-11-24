@@ -274,7 +274,7 @@ void App_Handle(const Event_t *ev, uint32_t now_ms)
         else report_state();   /* da arm roi: bao lai trang thai hien tai */
         break;
 
-    case EVT_REMOTE_DISARM:    /* uart_link da kiem tra PIN dung truoc khi phat su kien nay */
+    case EVT_REMOTE_DISARM:    /* PIN da duoc kiem tra (STM32 hoac ESP32) truoc khi phat su kien nay */
         if (s_state != ST_DISARMED) enter_state(ST_DISARMED, now_ms);
         else report_state();
         break;

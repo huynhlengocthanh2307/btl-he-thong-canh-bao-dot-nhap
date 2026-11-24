@@ -21,6 +21,15 @@
 #define CHPIN_MAX_FAIL     3       /* nhap sai PIN cu 3 lan -> khoa chuc nang doi PIN   */
 #define CHPIN_BLOCK_MS     60000u  /* thoi gian khoa chuc nang doi PIN                  */
 
+/*
+ * Lenh tat canh gac tu xa (UART tu ESP32-CAM):
+ *   0 = TUONG THICH (mac dinh): nhan CA HAI "DISARM <PIN>" (STM32 kiem tra PIN) VA "DISARM" tran
+ *       (dung voi firmware ESP32 hien tai, ESP32 tu kiem tra PIN truoc khi gui).
+ *   1 = CHAT: chi nhan "DISARM <PIN>", "DISARM" tran bi bo qua. Chi bat khi firmware ESP32
+ *       da doi sang gui "DISARM <PIN>" (an toan hon: STM32 la noi duy nhat giu PIN).
+ */
+#define REMOTE_DISARM_REQUIRES_PIN  0
+
 /* Khoa lenh DISARM tu xa (qua Telegram) khi sai PIN lien tiep */
 #define REMOTE_PIN_MAX_FAIL 3
 #define REMOTE_PIN_LOCK_MS  60000u
