@@ -10,7 +10,7 @@
  *
  *   Pir_*      -> Event_Post(EVT_PIR, 0)
  *   Keypad_*   -> Event_Post(EVT_KEY, 'phim')
- *   uart_link  -> EVT_REMOTE_ARM / EVT_REMOTE_DISARM / EVT_REMOTE_PHOTO
+ *   uart_link  -> EVT_REMOTE_ARM / EVT_REMOTE_DISARM / EVT_REMOTE_PHOTO / EVT_REMOTE_PINBAD
  */
 
 typedef enum {
@@ -20,7 +20,8 @@ typedef enum {
     EVT_TIMEOUT,
     EVT_REMOTE_ARM,
     EVT_REMOTE_DISARM,
-    EVT_REMOTE_PHOTO
+    EVT_REMOTE_PHOTO,
+    EVT_REMOTE_PINBAD   /* [SUA] ESP32 gui "DISARM <pin>" nhung PIN sai -> state machine bao PINBAD lai */
 } EventType_t;
 
 /* Compatibility names for the incoming branch. */
