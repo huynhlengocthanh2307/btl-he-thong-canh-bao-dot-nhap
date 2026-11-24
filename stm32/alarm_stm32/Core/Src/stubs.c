@@ -24,6 +24,8 @@ static uint8_t s_n = 0, s_wrong = 0;
 WEAK void Password_Init(void)  { s_n = 0; s_wrong = 0; }
 WEAK void Password_Reset(void) { s_n = 0; s_wrong = 0; }   /* xoa ca so lan sai: khoa tu mo khi ve Disarmed */
 WEAK uint8_t Password_Length(void) { return s_n; }
+WEAK uint8_t Password_Check(const char *pin) { return pin && strcmp(pin, "1234") == 0; }
+WEAK uint8_t Password_Change(const char *new_pin) { (void)new_pin; return 0; }
 
 WEAK PwResult_t Password_Feed(char key)
 {

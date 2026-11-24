@@ -18,6 +18,7 @@
 #include "module_api.h"
 #include "keypad.h"     /* [SUA] de goi Keypad_Task() */
 #include "pir.h"        /* [SUA] de goi Pir_Task()    */
+#include "watchdog.h"   /* [SUA dot 2] IWDG */
 
 void App_Setup(void)
 {
@@ -29,12 +30,15 @@ void App_Setup(void)
     Pir_Init();
     Keypad_Init();
     App_Init();
+    Wdg_Init();     /* [SUA dot 2] bat watchdog SAU CUNG (Lcd_Init o tren co the mat ~vai tram ms) */
 }
 
 void App_Loop(void)
 {
     Event_t ev;
     uint32_t now = HAL_GetTick();   /* [SUA] */
+
+    Wdg_Kick();                     /* [SUA dot 2] bao watchdog: vong lap van song */
 
     Keypad_Task(now);               /* [SUA] quet phim, phat EVT_KEY            */
     Pir_Task(now);                  /* [SUA] loc PIR (khoi dong 30s + chong rung), phat EVT_PIR */

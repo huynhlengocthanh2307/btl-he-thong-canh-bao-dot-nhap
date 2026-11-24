@@ -44,8 +44,16 @@ _Min_Stack_Size = 0x400; /* required amount of stack */
 /* Memories definition */
 MEMORY
 {
-  RAM    (xrw)    : ORIGIN = 0x20000000,   LENGTH = 10K
-  FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 32K
+  /*
+   * [SUA 24/11/2026] LOI: ban "sualan2" doi nham RAM 20K -> 10K va FLASH 64K -> 32K
+   *   (day la thong so cua chip C6, khong phai C8T6) => chi dung duoc nua bo nho,
+   *   stack dat sai o 0x20002800, firmware lon hon 32K se khong link duoc.
+   * CACH SUA: RAM = 20K. FLASH = 63K: 64K cua chip tru 1K (trang cuoi, 0x0800FC00)
+   *   DE DANH luu ma PIN (xem pin_store.c). Neu doi LENGTH nay thi phai doi
+   *   PIN_STORE_ADDR trong pin_store.c cho khop.
+   */
+  RAM    (xrw)    : ORIGIN = 0x20000000,   LENGTH = 20K
+  FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 63K
 }
 
 /* Sections */

@@ -13,5 +13,5 @@
 // Chat ID của bạn (nhắn @userinfobot để biết). Chỉ ID này được điều khiển hệ thống.
 #define MY_CHAT_ID     "123456789"
 
-// Mã PIN mở khóa từ xa (lệnh /disarm <PIN>)
-#define SYSTEM_PIN     "1234"
+// Lưu ý: mã PIN KHÔNG nằm ở đây. PIN do STM32 quản lý (mặc định 1234, đổi bằng phím C trên keypad)
+// và dùng chung cho keypad lẫn lệnh Telegram /disarm <PIN>.

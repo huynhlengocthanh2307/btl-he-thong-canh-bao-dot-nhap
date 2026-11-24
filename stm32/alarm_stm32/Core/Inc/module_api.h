@@ -22,6 +22,9 @@ void       Password_Init(void);
 void       Password_Reset(void);          /* xoa bo dem dang nhap VA so lan sai (mo khoa); loi goi khi vao Disarmed, Armed, Entry delay */
 PwResult_t Password_Feed(char key);       /* dua 1 phim vao, tra ket qua              */
 uint8_t    Password_Length(void);         /* so ky tu da nhap (de hien dau '*')       */
+/* [SUA 24/11/2026] */
+uint8_t    Password_Check(const char *pin);      /* 1 = pin dung (4 chu so). KHONG doi trang thai, an toan goi tu ngat */
+uint8_t    Password_Change(const char *new_pin); /* doi PIN + luu Flash. 1 = thanh cong, 0 = pin khong hop le / loi Flash */
 
 /* ---- Nguoi 1: ngo ra ---- */
 void Lcd_Init(void);

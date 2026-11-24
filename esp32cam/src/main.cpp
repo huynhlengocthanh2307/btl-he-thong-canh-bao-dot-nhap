@@ -2,8 +2,10 @@
 // ESP32-CAM (AI-Thinker): cầu nối Telegram <-> STM32 + chụp ảnh khi báo động.
 //
 // Giao thức UART với STM32 (UART0, 115200 8N1, mỗi tin là 1 dòng kết thúc '\n'):
-//   STM32 -> ESP32 : ALARM | ARMED | DISARMED
-//   ESP32 -> STM32 : ARM | DISARM
+//   STM32 -> ESP32 : ALARM | ARMED | DISARMED | PINBAD
+//   ESP32 -> STM32 : ARM | DISARM <PIN>   (vd "DISARM 1234")
+// PIN do STM32 quản lý và kiểm tra (cùng PIN với keypad; đổi bằng phím C trên keypad).
+// ESP32 KHÔNG còn lưu hay so sánh PIN: chỉ chuyển PIN sang STM32 và đếm số lần STM32 báo PINBAD.
 // UART0 dùng chung cho nạp code/debug và nối STM32 => mặc định KHÔNG in debug
 // (xem DEBUG_SERIAL bên dưới), mọi dòng lạ gửi sang STM32 sẽ bị STM32 bỏ qua.
 //
@@ -18,6 +20,8 @@
 //  7. Khóa PIN: đếm lại từ 0 sau khi khóa; khóa chỉ chặn /disarm, không chặn /status.
 //  8. Camera: khởi tạo cấu hình đầy đủ, lấy khung hình MỚI (không phải khung cũ trong bộ đệm).
 //  9. Tự khởi động lại nếu mất WiFi quá 5 phút.
+// 10. [đợt 2] Bỏ SYSTEM_PIN khỏi ESP32: gửi "DISARM <PIN>" cho STM32 kiểm tra, nhận PINBAD
+//     để đếm sai/khóa. Một nguồn PIN duy nhất (đổi PIN ở keypad thì Telegram dùng PIN mới).
 // ============================================================================
 #include <Arduino.h>
 #include <WiFi.h>
@@ -30,7 +34,7 @@
 #if __has_include("secrets.h")
   #include "secrets.h"
 #else
-  #error "Thieu file include/secrets.h. Copy include/secrets.example.h thanh include/secrets.h roi dien WiFi, BOT_TOKEN, MY_CHAT_ID, SYSTEM_PIN."
+  #error "Thieu file include/secrets.h. Copy include/secrets.example.h thanh include/secrets.h roi dien WiFi, BOT_TOKEN, MY_CHAT_ID."
 #endif
 
 // ================= 1. CẤU HÌNH =================
@@ -342,6 +346,29 @@ static bool pinLocked() {
   return pinLockActive;
 }
 
+// PIN hợp lệ về mặt định dạng: đúng 4 chữ số (STM32 mới là nơi kiểm tra đúng/sai)
+static bool isPinFormat(const String& pin) {
+  if (pin.length() != 4) return false;
+  for (unsigned i = 0; i < 4; i++) {
+    char c = pin.c_str()[i];
+    if (c < '0' || c > '9') return false;
+  }
+  return true;
+}
+
+// STM32 báo PINBAD: đếm sai, đủ MAX_WRONG_PIN lần thì khóa /disarm một lúc
+static void registerPinFailure() {
+  wrongPinAttempts++;
+  if (wrongPinAttempts >= MAX_WRONG_PIN) {
+    pinLockActive = true;
+    pinLockUntil = millis() + PIN_LOCK_MS;
+    wrongPinAttempts = 0;                   // đếm lại từ 0 sau khi khóa
+    notify("❌ Nhập sai PIN " + String(MAX_WRONG_PIN) + " lần! Tạm khóa lệnh /disarm " + String(PIN_LOCK_MS / 1000UL) + " giây.");
+  } else {
+    notify("❌ Sai mã PIN! (Lần " + String(wrongPinAttempts) + "/" + String(MAX_WRONG_PIN) + "). Cú pháp: /disarm <PIN>");
+  }
+}
+
 static void handleTelegramMessages(int numNewMessages) {
   for (int i = 0; i < numNewMessages; i++) {
     String chat_id = String(bot.messages[i].chat_id);
@@ -369,21 +396,16 @@ static void handleTelegramMessages(int numNewMessages) {
       String inputPin = text.substring(7);
       inputPin.trim();
 
-      if (inputPin == SYSTEM_PIN) {
-        wrongPinAttempts = 0;
-        sendToStm("DISARM");
-        bot.sendMessage(chat_id, "✅ Mật khẩu đúng. Đã gửi lệnh TẮT CANH GÁC (DISARM) đến STM32.", "");
-      } else {
-        wrongPinAttempts++;
-        if (wrongPinAttempts >= MAX_WRONG_PIN) {
-          pinLockActive = true;
-          pinLockUntil = millis() + PIN_LOCK_MS;
-          wrongPinAttempts = 0;             // [SỬA] đếm lại từ 0 sau khi khóa
-          bot.sendMessage(chat_id, "❌ Nhập sai PIN " + String(MAX_WRONG_PIN) + " lần! Tạm khóa lệnh /disarm " + String(PIN_LOCK_MS / 1000UL) + " giây.", "");
-        } else {
-          bot.sendMessage(chat_id, "❌ Sai mã PIN! (Lần " + String(wrongPinAttempts) + "/" + String(MAX_WRONG_PIN) + "). Cú pháp: /disarm <PIN>", "");
-        }
+      if (!isPinFormat(inputPin)) {
+        bot.sendMessage(chat_id, "ℹ️ Cú pháp: /disarm <PIN 4 chữ số>, ví dụ: /disarm 1234", "");
+        continue;
       }
+      // [SỬA đợt 2] Không tự so PIN nữa: gửi PIN cho STM32 kiểm tra (cùng PIN với keypad).
+      // STM32 trả "DISARMED" nếu đúng, "PINBAD" nếu sai.
+      char cmd[24];
+      snprintf(cmd, sizeof(cmd), "DISARM %s", inputPin.c_str());
+      sendToStm(cmd);
+      bot.sendMessage(chat_id, "🔐 Đã gửi mã PIN cho STM32 kiểm tra. Kết quả sẽ được báo lại ngay.", "");
     }
     else if (text == "/photo") {
       bot.sendMessage(chat_id, "📸 Đang chụp ảnh, vui lòng đợi vài giây...", "");
@@ -453,7 +475,11 @@ static void handleStmLine(const char* line) {
   }
   else if (strcmp(line, "DISARMED") == 0) {
     currentSystemState = "DISARMED";
+    wrongPinAttempts = 0;                  // tắt được rồi: đếm sai PIN về 0
     notify("🟢 Hệ thống đã chuyển sang trạng thái: ĐÃ TẮT CANH GÁC (DISARMED).");
+  }
+  else if (strcmp(line, "PINBAD") == 0) {
+    registerPinFailure();
   }
   // Dòng lạ: bỏ qua
 }

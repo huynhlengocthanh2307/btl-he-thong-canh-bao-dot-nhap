@@ -9,7 +9,10 @@ typedef enum {
     ST_EXIT_DELAY,
     ST_ARMED,
     ST_ENTRY_DELAY,
-    ST_ALARM
+    ST_ALARM,
+    ST_CHPIN_OLD,       /* [SUA] doi PIN: dang nhap PIN cu     */
+    ST_CHPIN_NEW,       /* [SUA] doi PIN: dang nhap PIN moi    */
+    ST_CHPIN_CONFIRM    /* [SUA] doi PIN: nhap lai PIN moi     */
 } AppState_t;
 
 void       App_Init(void);

@@ -10,8 +10,10 @@ PIR phát hiện chuyển động khi đang canh gác → cho một khoảng th�
 | `stm32/HUONG_DAN_SUA_LOI.md` | Nhật ký các lỗi STM32 đã sửa và cách sửa |
 
 ## Trạng thái hệ thống
-`DISARMED` (LED xanh lá) → phím `A` hoặc lệnh `/arm` → `EXIT_DELAY` 30 s (LED vàng) → `ARMED` (LED vàng) → PIR → `ENTRY_DELAY` 20 s (LED vàng) → `ALARM` (LED đỏ + còi).
-Nhập đúng mật khẩu (keypad, `#` xác nhận, `*` xóa) hoặc `/disarm <PIN>` → về `DISARMED`. Sai 3 lần → khóa keypad và `ALARM`.
+`DISARMED` (LED xanh lá) → phím `A` hoặc lệnh `/arm` → `EXIT_DELAY` 30 s (LED vàng **nháy chậm**) → `ARMED` (LED vàng **sáng đứng yên**) → PIR → `ENTRY_DELAY` 20 s (LED vàng **nháy nhanh**) → `ALARM` (LED đỏ + còi).
+Nhập đúng mật khẩu (keypad, `#` xác nhận, `*` xóa) hoặc `/disarm <PIN>` → về `DISARMED`. Sai 3 lần → khóa keypad và `ALARM` (lúc đó chỉ tắt được bằng `/disarm <PIN>`).
+
+**Đổi mật khẩu tại chỗ:** ở `DISARMED` nhấn `C` → nhập PIN cũ `#` → PIN mới `#` → nhập lại PIN mới `#`. PIN lưu vào Flash STM32 (trang cuối, `0x0800FC00`) nên không mất khi mất điện; mặc định `1234`. Sai PIN cũ 3 lần thì khóa chức năng này 60 s; 30 s không bấm thì tự hủy; `*` để hủy.
 Thời gian chỉnh trong `stm32/alarm_stm32/Core/Inc/app_config.h`.
 
 ## Bảng chân STM32F103C8T6
@@ -27,10 +29,12 @@ Thời gian chỉnh trong `stm32/alarm_stm32/Core/Inc/app_config.h`.
 | Nạp, debug SWD | PA13, PA14 |
 
 Xung nhịp: thạch anh 8 MHz × PLL 9 = 72 MHz, Flash latency 2, APB1 36 MHz.
+Bộ nhớ (file `.ld`): RAM 20 KB, Flash 63 KB cho chương trình + 1 KB cuối dành lưu PIN. Watchdog IWDG ~8 s tự reset khi vòng lặp chính bị treo.
 
 ## Giao thức UART STM32 ↔ ESP32-CAM
 115200 8N1, mỗi tin một dòng kết thúc `\n`, tối đa 15 ký tự.
-STM32 → ESP32: `ALARM`, `ARMED`, `DISARMED`. ESP32 → STM32: `ARM`, `DISARM`.
+STM32 → ESP32: `ALARM`, `ARMED`, `DISARMED`, `PINBAD` (PIN tắt từ xa sai).
+ESP32 → STM32: `ARM`, `DISARM <PIN>` (vd `DISARM 1234`). PIN do STM32 kiểm tra, dùng chung với keypad; `DISARM` trần bị bỏ qua.
 
 ## Build
 - STM32: mở `stm32/alarm_stm32` bằng STM32CubeIDE → Project → Build.
