@@ -1,18 +1,27 @@
 #include "password.h"
 #include <string.h>
 
-static char master_pin[PIN_LENGTH + 1] = "1234";
+/*
+ * Xem giai thich LOI 6 trong password.h.
+ * [SUA 24/11/2026] them: Password_Init(void), Password_SetPin, Password_Reset,
+ *   Password_Length, va kiem tra khoa ban phim o dau Password_Feed.
+ */
+
+static char master_pin[PIN_LENGTH + 1] = "1234";   /* PIN mac dinh */
 static char input_buffer[PIN_LENGTH + 1];
 static uint8_t input_len = 0;
 static uint8_t wrong_attempts = 0;
 
-void Password_Init(const char* default_pin) {
-    if (default_pin && strlen(default_pin) == PIN_LENGTH) {
-        strncpy(master_pin, default_pin, PIN_LENGTH);
-        master_pin[PIN_LENGTH] = '\0';
-    }
+void Password_Init(void) {                  /* [SUA] bo tham so const char* */
     wrong_attempts = 0;
     Password_Clear();
+}
+
+void Password_SetPin(const char *pin) {     /* [SUA] thay cho tham so cua Password_Init cu */
+    if (pin && strlen(pin) == PIN_LENGTH) {
+        strncpy(master_pin, pin, PIN_LENGTH);
+        master_pin[PIN_LENGTH] = '\0';
+    }
 }
 
 void Password_Clear(void) {
@@ -20,11 +29,29 @@ void Password_Clear(void) {
     input_len = 0;
 }
 
+/* [SUA] app_state.c goi ham nay khi vao DISARMED / ARMED / ENTRY_DELAY:
+ * xoa bo dem VA so lan sai (mo khoa ban phim). */
+void Password_Reset(void) {
+    wrong_attempts = 0;
+    Password_Clear();
+}
+
+/* [SUA] app_state.c dung de ve dau '*' tren LCD */
+uint8_t Password_Length(void) {
+    return input_len;
+}
+
 uint8_t Password_GetWrongCount(void) {
     return wrong_attempts;
 }
 
-pw_result_t Password_Feed(char k) {
+PwResult_t Password_Feed(char k) {
+    /* [SUA] da sai qua so lan cho phep: khoa ban phim, moi phim deu tra PW_LOCKED
+     * cho den khi Password_Reset() (khi ve DISARMED, vd lenh /disarm tu xa). */
+    if (wrong_attempts >= MAX_WRONG_TRIES) {
+        return PW_LOCKED;
+    }
+
     if (k == '*') {
         Password_Clear();
         return PW_NONE;

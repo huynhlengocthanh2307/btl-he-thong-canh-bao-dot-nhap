@@ -22,6 +22,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
    #include "app_run.h"
+   #include "pir.h"      /* [SUA] LOI 2: de goi Pir_OnInterrupt() trong ngat PIR */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -104,8 +105,11 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-  /* USER CODE BEGIN 3 */
-  App_Loop();}
+    /* [SUA] Truoc day dong "USER CODE BEGIN 3" bi lap 2 lan va "App_Loop();}" viet lien.
+     * CACH SUA: chi giu 1 dong BEGIN 3; dau } dong vong while nam o dong duoi
+     * (dung khuon CubeMX, sinh lai code khong bi loi). */
+    App_Loop();
+  }
   /* USER CODE END 3 */
 }
 
@@ -279,7 +283,12 @@ static void MX_GPIO_Init(void)
 #include "events.h"
 void HAL_GPIO_EXTI_Callback(uint16_t pin)
 {
-    if (pin == PIR_OUT_Pin) Event_Post(EVT_PIR, 0);
+    /* [SUA] LOI 2: truoc day goi thang Event_Post(EVT_PIR, 0) => PIR bo qua bo loc
+     * khoi dong 30 giay va chong rung 2 giay trong pir.c, lai co the bao PIR 2 lan
+     * (ca ngat lan Pir_Task cung phat su kien).
+     * CACH SUA: ngat chi bao co cho pir.c: Pir_OnInterrupt(); Pir_Task() (goi
+     * trong App_Loop) se loc roi moi Event_Post(EVT_PIR). */
+    if (pin == PIR_OUT_Pin) Pir_OnInterrupt();
 }
 /* USER CODE END 4 */
 
