@@ -54,3 +54,28 @@ Mọi chỗ sửa đều có chú thích `[SUA dot 2]` hoặc `[SUA]` trong file
 
 ## Kiểm tra đã làm (đợt 2)
 Biên dịch toàn bộ code ứng dụng trên máy tính với HAL giả (Flash và watchdog mô phỏng) và chạy 55 kiểm tra, **đều đạt**: nháy đèn đúng nhịp, `DISARM <PIN>` đúng/sai/thiếu số/khóa/hết khóa, đổi PIN (đúng, không khớp, hủy, quá giờ, sai PIN cũ 3 lần, lỗi ghi Flash), PIN còn sau mô phỏng mất điện, LCD lỗi không làm chậm. `pin_store.c` và `watchdog.c` chỉ kiểm tra được cú pháp và các API HAL có trong project; **chưa chạy trên chip thật**.
+
+
+---
+
+# Đợt 3 (29/12/2026): rà soát toàn repo, sửa phía ESP32-CAM
+
+Code STM32 được biên dịch kiểm tra cú pháp bằng clang (target Cortex-M3, header HAL thật của project, `-Wall -Wextra`): **không có lỗi, không có cảnh báo**. Bảng chân trong `main.h` / `.ioc` khớp với README. Các lỗi tìm được nằm ở ESP32-CAM và ở chỗ ghép hai bên.
+
+| # | File | Lỗi | Cách sửa |
+|---|------|-----|----------|
+| 14 | `esp32cam/src/main.cpp`, `esp32cam/ESP32Cam.ino` | ESP32 tự so PIN với `"1234"` cố định rồi gửi `DISARM` trần. Sau khi đổi PIN bằng phím `C`, `/disarm 1234` **vẫn tắt được** hệ thống còn PIN mới lại bị từ chối | Bỏ `SYSTEM_PIN`, bỏ đếm sai/khóa trên ESP32. Gửi `DISARM <PIN>`, STM32 kiểm tra và khóa 60 s sau 3 lần sai. Thêm xử lý `PINBAD` để báo lại Telegram. Kiểm tra PIN phải đủ 4 chữ số trước khi gửi (UART giới hạn dòng 15 ký tự) |
+| 15 | `esp32cam/src/main.cpp` | `camera_config_t config;` không khởi tạo: `grab_mode`, `fb_location` là giá trị rác. Với `fb_count = 2` mà `grab_mode` mặc định thì ảnh chụp lúc báo động có thể là khung hình **cũ** | `config = {}`; có PSRAM: `CAMERA_FB_IN_PSRAM` + `CAMERA_GRAB_LATEST`; không PSRAM: `CAMERA_FB_IN_DRAM` |
+| 15b | `esp32cam/ESP32Cam.ino` | Cùng lỗi khởi tạo `config` | `config = {}` + đặt `fb_location` |
+| 16 | `esp32cam/src/main.cpp` | Gửi ảnh dùng chung `secured_client` với `UniversalTelegramBot`, không đọc phản hồi, không `stop()`, luôn in "thành công" | Dùng `WiFiClientSecure` riêng, `Connection: close`, đọc phản hồi `"ok":true`, `stop()`; hàm trả `true` chỉ khi Telegram xác nhận |
+| 17 | `esp32cam/src/main.cpp` | Thiếu `text.trim()` (bản `.ino` có) | Thêm `trim()` |
+| 18 | cả hai file ESP32 | In cả PIN ra Serial (UART nối thẳng STM32 và USB) | Che thành `/disarm ****` |
+
+## Cần làm ngay (không sửa được bằng code)
+- **Token bot Telegram và mật khẩu WiFi đang nằm trong lịch sử Git của repo công khai** (`main.cpp` và `ESP32Cam.ino`). Vào BotFather → `/revoke` cho cả hai bot, lấy token mới. Đổi luôn mật khẩu WiFi nếu là WiFi thật. Xóa khỏi file chỉ che được bản hiện tại, bản cũ vẫn xem được trong lịch sử.
+
+## Chưa kiểm tra được
+Không có Arduino core / PlatformIO trong môi trường rà soát nên **code ESP32 chưa được biên dịch**; phần STM32 chưa chạy trên mạch thật. Cần Build lại cả hai và thử: `/disarm <PIN đúng>`, `/disarm <PIN sai>` ×3 (phải nhận `PINBAD` rồi bị khóa 60 s), đổi PIN bằng phím `C` rồi thử `/disarm` bằng PIN cũ và PIN mới, và báo động xem ảnh có phải cảnh hiện tại.
+
+## Thứ tự nạp
+Nạp ESP32 bản mới trước (STM32 cũ vẫn nhận `DISARM <PIN>`). Sau đó, nếu muốn chặt hơn, đặt `REMOTE_DISARM_REQUIRES_PIN 1` rồi nạp lại STM32.

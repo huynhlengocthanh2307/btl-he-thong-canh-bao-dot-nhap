@@ -6,7 +6,7 @@ PIR phát hiện chuyển động khi đang canh gác → cho một khoảng th�
 | Thư mục | Nội dung |
 |---|---|
 | `stm32/alarm_stm32/` | Firmware STM32F103C8T6 (Blue Pill), CubeIDE + HAL: máy trạng thái, PIR, keypad 4x4, LCD 1602 I2C, còi, LED, UART |
-| `esp32cam/` | Firmware ESP32-CAM (Arduino/PlatformIO): WiFi, chụp ảnh, bot Telegram (phần của thành viên khác, giữ nguyên) |
+| `esp32cam/` | Firmware ESP32-CAM: WiFi, chụp ảnh, bot Telegram. `src/main.cpp` dùng cho PlatformIO, `ESP32Cam.ino` dùng cho Arduino IDE (hai bản cùng chức năng, sửa cái nào nhớ sửa cái kia) |
 | `stm32/HUONG_DAN_SUA_LOI.md` | Nhật ký các lỗi STM32 đã sửa và cách sửa |
 
 ## Trạng thái hệ thống
@@ -34,7 +34,11 @@ Bộ nhớ (file `.ld`): RAM 20 KB, Flash 63 KB cho chương trình + 1 KB cuố
 ## Giao thức UART STM32 ↔ ESP32-CAM
 115200 8N1, mỗi tin một dòng kết thúc `\n`, tối đa 15 ký tự.
 STM32 → ESP32: `ALARM`, `ARMED`, `DISARMED`, `PINBAD` (PIN tắt từ xa sai).
-ESP32 → STM32: `ARM`, `DISARM`, `PHOTO`, và tùy chọn `DISARM <PIN>` (vd `DISARM 1234`, PIN do STM32 kiểm tra, dùng chung với keypad). `DISARM` trần vẫn được nhận để tương thích firmware ESP32 hiện tại; đặt `REMOTE_DISARM_REQUIRES_PIN 1` trong `app_config.h` để chỉ nhận `DISARM <PIN>`.
+ESP32 → STM32: `ARM`, `DISARM <PIN>` (vd `DISARM 1234`; PIN do STM32 kiểm tra, dùng chung với keypad nên đổi PIN bằng phím `C` thì `/disarm` từ Telegram cũng dùng PIN mới), `PHOTO`. Firmware ESP32 hiện tại luôn gửi `DISARM <PIN>`. `DISARM` trần vẫn được STM32 nhận để tương thích firmware ESP32 cũ; sau khi nạp lại ESP32 bằng bản mới, nên đặt `REMOTE_DISARM_REQUIRES_PIN 1` trong `app_config.h` để STM32 chỉ nhận `DISARM <PIN>`.
+
+**Đấu dây UART:** STM32 PA9 (TX) → ESP32-CAM GPIO3 (U0R); ESP32-CAM GPIO1 (U0T) → STM32 PA10 (RX); chung GND. Nhớ rút dây này khi nạp code cho ESP32-CAM (GPIO1/3 dùng chung với cổng nạp).
+
+**Bảo mật:** không commit token Telegram / mật khẩu WiFi lên repo công khai. Nếu đã lỡ commit thì vào BotFather gửi `/revoke` để đổi token.
 
 ## Build
 - STM32: mở `stm32/alarm_stm32` bằng STM32CubeIDE → Project → Build.
