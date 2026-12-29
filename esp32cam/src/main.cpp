@@ -11,7 +11,8 @@ const char* WIFI_PASSWORD = "MAT_KHAU_WIFI";
 
 const char* BOT_TOKEN     = "9054067653:AAE0w8aE6wBu4WFRadadI812exWeuloB7nM";
 const char* MY_CHAT_ID    = "9030789244";  // Chỉ nhận lệnh từ ID này
-const char* SYSTEM_PIN    = "1234";                  // Mã PIN mở khóa từ xa
+// [SUA] Bo SYSTEM_PIN: PIN chi do STM32 giu va kiem tra (khop PIN da doi bang ban phim, luu Flash).
+// ESP32 chi chuyen tiep "DISARM <PIN>" sang STM32.
 
 // ================= 2. KHAI BÁO CHÂN CAMERA (AI-THINKER) =================
 #define PWDN_GPIO_NUM     32
@@ -43,12 +44,12 @@ unsigned long lastBotCheckTime = 0;
 const unsigned long botInterval = 1000; // Kiểm tra tin nhắn Telegram mỗi 1s
 
 String currentSystemState = "DISARMED"; // Lưu trạng thái nhận từ STM32
-int wrongPinAttempts = 0;
-unsigned long lockUntil = 0;
+// [SUA] Dem sai PIN / khoa 60 s do STM32 lam (uart_link.c), ESP32 chi nhan "PINBAD" de bao lai.
 
 // ================= 4. CÁC HÀM XỬ LÝ CAMERA =================
 bool initCamera() {
-  camera_config_t config;
+  // [SUA] Khoi tao ve 0: truoc day cac truong grab_mode/fb_location... chua gan nen la gia tri rac
+  camera_config_t config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
   config.pin_d0 = Y2_GPIO_NUM;
@@ -74,10 +75,16 @@ bool initCamera() {
     config.frame_size = FRAMESIZE_VGA; // 640x480 (chụp nét, gửi nhanh)
     config.jpeg_quality = 12;
     config.fb_count = 2;
+    config.fb_location = CAMERA_FB_IN_PSRAM;
+    // [SUA] fb_count = 2 ma de grab_mode mac dinh (WHEN_EMPTY) thi esp_camera_fb_get() tra ve
+    // khung hinh CU nam trong bo dem => anh gui luc bao dong khong phai canh hien tai.
+    config.grab_mode = CAMERA_GRAB_LATEST;
   } else {
     config.frame_size = FRAMESIZE_QVGA;
     config.jpeg_quality = 12;
     config.fb_count = 1;
+    config.fb_location = CAMERA_FB_IN_DRAM;   // [SUA] khong co PSRAM thi bo dem phai o DRAM
+    config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   }
 
   esp_err_t err = esp_camera_init(&config);
@@ -97,10 +104,16 @@ bool sendPhotoToTelegram(const String& caption) {
     return false;
   }
 
-  String url = "https://api.telegram.org/bot" + String(BOT_TOKEN) + "/sendPhoto";
   String boundary = "----ESP32CamBoundary";
-  
-  if (!secured_client.connect("api.telegram.org", 443)) {
+
+  // [SUA] Dung ket noi rieng cho viec upload anh. Truoc day dung chung secured_client voi
+  // UniversalTelegramBot, khong doc phan hoi va khong stop() => ket noi con treo, lan
+  // bot.getUpdates() ke tiep doc nham phan hoi cu cua sendPhoto va bot bi loi/mat lenh.
+  WiFiClientSecure photo_client;
+  photo_client.setInsecure();
+  photo_client.setTimeout(10000);
+
+  if (!photo_client.connect("api.telegram.org", 443)) {
     Serial.println("Lỗi: Không kết nối được SSL đến Telegram!");
     esp_camera_fb_return(fb);
     return false;
@@ -117,25 +130,39 @@ bool sendPhotoToTelegram(const String& caption) {
 
   uint32_t totalLen = head.length() + fb->len + tail.length();
 
-  secured_client.println("POST /bot" + String(BOT_TOKEN) + "/sendPhoto HTTP/1.1");
-  secured_client.println("Host: api.telegram.org");
-  secured_client.println("Content-Length: " + String(totalLen));
-  secured_client.println("Content-Type: multipart/form-data; boundary=" + boundary);
-  secured_client.println();
-  secured_client.print(head);
+  photo_client.println("POST /bot" + String(BOT_TOKEN) + "/sendPhoto HTTP/1.1");
+  photo_client.println("Host: api.telegram.org");
+  photo_client.println("Content-Length: " + String(totalLen));
+  photo_client.println("Content-Type: multipart/form-data; boundary=" + boundary);
+  photo_client.println("Connection: close");
+  photo_client.println();
+  photo_client.print(head);
 
   // Gửi dữ liệu ảnh theo từng khối 1024 bytes
   uint8_t *fbBuf = fb->buf;
   size_t fbLen = fb->len;
   for (size_t n = 0; n < fbLen; n += 1024) {
     size_t chunk = (fbLen - n < 1024) ? (fbLen - n) : 1024;
-    secured_client.write(fbBuf + n, chunk);
+    photo_client.write(fbBuf + n, chunk);
   }
-  secured_client.print(tail);
-  
+  photo_client.print(tail);
+
   esp_camera_fb_return(fb); // Giải phóng RAM ngay lập tức!
-  Serial.println(">> Đã gửi ảnh thành công qua Telegram!");
-  return true;
+
+  // [SUA] Doc phan hoi cua Telegram de biet gui thanh cong that hay khong (truoc day luon bao "thanh cong")
+  String reply = "";
+  unsigned long t0 = millis();
+  while (millis() - t0 < 8000) {
+    while (photo_client.available()) reply += (char)photo_client.read();
+    if (reply.indexOf("\"ok\":true") >= 0) break;
+    if (!photo_client.connected() && !photo_client.available()) break;
+    delay(10);
+  }
+  photo_client.stop();
+
+  bool ok = reply.indexOf("\"ok\":true") >= 0;
+  Serial.println(ok ? ">> Đã gửi ảnh thành công qua Telegram!" : ">> Gửi ảnh THẤT BẠI (Telegram không xác nhận)");
+  return ok;
 }
 
 // ================= 5. XỬ LÝ LỆNH TELEGRAM =================
@@ -143,6 +170,7 @@ void handleTelegramMessages(int numNewMessages) {
   for (int i = 0; i < numNewMessages; i++) {
     String chat_id = String(bot.messages[i].chat_id);
     String text    = bot.messages[i].text;
+    text.trim();   // [SUA] ino da co, ban nay thieu: khoang trang thua lam /arm khong khop
 
     // Lọc bảo mật: Bỏ qua nếu không phải chính chủ
     if (chat_id != MY_CHAT_ID) {
@@ -150,14 +178,9 @@ void handleTelegramMessages(int numNewMessages) {
       continue;
     }
 
-    // Kiểm tra khóa tạm thời do nhập sai PIN
-    if (millis() < lockUntil) {
-      long remainSec = (lockUntil - millis()) / 1000;
-      bot.sendMessage(chat_id, "⚠️ Bàn phím từ xa đang bị tạm khóa. Vui lòng chờ " + String(remainSec) + " giây.", "");
-      continue;
-    }
-
-    Serial.println("Lệnh nhận từ Telegram: " + text);
+    // Lưu ý: KHÔNG in PIN ra Serial (UART này nối thẳng sang STM32 và cả USB debug)
+    Serial.println(text.startsWith("/disarm") ? String("Lệnh nhận từ Telegram: /disarm ****")
+                                              : "Lệnh nhận từ Telegram: " + text);
 
     if (text == "/arm") {
       // Gửi lệnh ARM sang STM32 qua UART
@@ -166,22 +189,22 @@ void handleTelegramMessages(int numNewMessages) {
     }
     else if (text.startsWith("/disarm")) {
       // Cú pháp: /disarm 1234
-      String inputPin = text.substring(8);
+      // [SUA] Truoc day ESP32 tu so PIN voi "1234" cung roi gui "DISARM" tran => sau khi doi PIN
+      // bang ban phim, /disarm 1234 van tat duoc (lo hong) con PIN moi lai bi tu choi.
+      // Nay chuyen tiep "DISARM <PIN>" de STM32 kiem tra bang PIN that.
+      String inputPin = text.substring(7);
       inputPin.trim();
 
-      if (inputPin == SYSTEM_PIN) {
-        wrongPinAttempts = 0;
-        // Gửi lệnh DISARM sang STM32 qua UART
-        Serial.println("DISARM");
-        bot.sendMessage(chat_id, "✅ Mật khẩu đúng. Đã gửi lệnh TẮT CANH GÁC (DISARM) đến STM32.", "");
+      bool pinOk = (inputPin.length() == 4);
+      for (size_t k = 0; pinOk && k < inputPin.length(); k++) {
+        if (inputPin[k] < '0' || inputPin[k] > '9') pinOk = false;
+      }
+
+      if (!pinOk) {
+        bot.sendMessage(chat_id, "❌ Cú pháp: /disarm <PIN 4 chữ số>", "");
       } else {
-        wrongPinAttempts++;
-        if (wrongPinAttempts >= 3) {
-          lockUntil = millis() + 60000; // Khóa 60 giây
-          bot.sendMessage(chat_id, "❌ Nhập sai PIN 3 lần! Tạm khóa lệnh điều khiển 60 giây.", "");
-        } else {
-          bot.sendMessage(chat_id, "❌ Sai mã PIN! (Lần " + String(wrongPinAttempts) + "/3). Cú pháp: /disarm <PIN>", "");
-        }
+        Serial.println("DISARM " + inputPin);   // STM32 kiem tra; dung -> "DISARMED", sai -> "PINBAD"
+        bot.sendMessage(chat_id, "🔐 Đã gửi PIN đến STM32 để kiểm tra...", "");
       }
     }
     else if (text == "/photo") {
@@ -225,6 +248,9 @@ void checkUartFromSTM32() {
       else if (line == "DISARMED") {
         currentSystemState = "DISARMED";
         bot.sendMessage(MY_CHAT_ID, "🟢 Hệ thống đã chuyển sang trạng thái: ĐÃ TẮT CANH GÁC (DISARMED).", "");
+      }
+      else if (line == "PINBAD") {   // [SUA] STM32 bao PIN tu xa sai (hoac lenh tu xa dang bi khoa 60 s)
+        bot.sendMessage(MY_CHAT_ID, "❌ Sai PIN! Sai 3 lần liên tiếp thì STM32 khóa lệnh từ xa 60 giây.", "");
       }
     }
   }

@@ -23,8 +23,8 @@ const char* WIFI_PASSWORD = "11223344";       // Điền mật khẩu WiFi
 String BOT_TOKEN = "9020130526:AAGH_5c5L1q9dks6EtsvcVFhIZ3tsghMH8I";
 String CHAT_ID   = "9030789244";
 
-// Mã PIN mở khóa theo yêu cầu
-const String SYSTEM_PIN = "1234";
+// [SUA] Bo SYSTEM_PIN: PIN chi do STM32 giu va kiem tra (khop PIN da doi bang ban phim, luu Flash).
+// ESP32 chi chuyen tiep "DISARM <PIN>" sang STM32.
 
 // ================= 2. KHAI BÁO CHÂN CAMERA (AI-THINKER) =================
 #define PWDN_GPIO_NUM     32
@@ -54,12 +54,12 @@ int botRequestDelay = 300; // Quét tin nhắn mới mỗi 300ms (phản hồi s
 unsigned long lastTimeBotRan = 0;
 
 String currentSystemState = "DISARMED"; // Trạng thái đồng bộ với STM32
-int wrongPinAttempts = 0;               // Đếm số lần nhập sai PIN
-unsigned long lockUntil = 0;            // Thời gian phạt khóa bàn phím
+// [SUA] Dem sai PIN / khoa 60 s do STM32 lam (uart_link.c), ESP32 chi nhan "PINBAD" de bao lai.
 
 // ================= 4. KHỞI TẠO CAMERA OV2640 =================
 bool initCamera() {
-  camera_config_t config;
+  // [SUA] Khoi tao ve 0: truoc day grab_mode/fb_location chua gan nen la gia tri rac
+  camera_config_t config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
   config.pin_d0 = Y2_GPIO_NUM;
@@ -86,10 +86,12 @@ bool initCamera() {
     config.frame_size = FRAMESIZE_VGA;  // 640x480
     config.jpeg_quality = 12;
     config.fb_count = 1;
+    config.fb_location = CAMERA_FB_IN_PSRAM;
   } else {
     config.frame_size = FRAMESIZE_CIF;  // 400x296 (nhẹ, nét, chạy mượt trong RAM nội)
     config.jpeg_quality = 14;
     config.fb_count = 1;
+    config.fb_location = CAMERA_FB_IN_DRAM;   // [SUA] khong co PSRAM thi bo dem phai o DRAM
   }
 
   esp_err_t err = esp_camera_init(&config);
@@ -191,14 +193,9 @@ void handleNewMessages(int numNewMessages) {
     
     String text = bot.messages[i].text;
     text.trim();
-    Serial.println("Lệnh nhận từ Telegram: " + text);
-
-    // Kiểm tra nếu bàn phím đang bị tạm khóa do nhập sai PIN
-    if (millis() < lockUntil) {
-      long remainSec = (lockUntil - millis()) / 1000;
-      bot.sendMessage(chat_id, "Lenh dang bi tam khoa! Vui long doi " + String(remainSec) + " giay.", "");
-      continue;
-    }
+    // Khong in PIN ra Serial (UART nay noi thang sang STM32 va USB debug)
+    Serial.println(text.startsWith("/disarm") ? String("Lệnh nhận từ Telegram: /disarm ****")
+                                              : "Lệnh nhận từ Telegram: " + text);
 
     // 1. Lệnh xem hướng dẫn
     if (text == "/start") {
@@ -216,21 +213,22 @@ void handleNewMessages(int numNewMessages) {
     }
     // 3. Lệnh TẮT CANH GÁC (Kèm mã PIN)
     else if (text.startsWith("/disarm")) {
-      String inputPin = text.substring(8);
+      // [SUA] Truoc day ESP32 tu so PIN voi "1234" cung roi gui "DISARM" tran => sau khi doi PIN
+      // bang ban phim, /disarm 1234 van tat duoc (lo hong) con PIN moi lai bi tu choi.
+      // Nay chuyen tiep "DISARM <PIN>" de STM32 kiem tra bang PIN that.
+      String inputPin = text.substring(7);
       inputPin.trim();
 
-      if (inputPin == SYSTEM_PIN) {
-        wrongPinAttempts = 0;
-        Serial.println("DISARM"); // Bắn UART sang STM32
-        bot.sendMessage(CHAT_ID, "Mat khau dung! Da gui lenh TAT CANH GAC (DISARM) den STM32.", "");
+      bool pinOk = (inputPin.length() == 4);
+      for (size_t k = 0; pinOk && k < inputPin.length(); k++) {
+        if (inputPin[k] < '0' || inputPin[k] > '9') pinOk = false;
+      }
+
+      if (!pinOk) {
+        bot.sendMessage(chat_id, "Cu phap: /disarm <PIN 4 chu so>", "");
       } else {
-        wrongPinAttempts++;
-        if (wrongPinAttempts >= 3) {
-          lockUntil = millis() + 60000; // Khóa 60 giây
-          bot.sendMessage(CHAT_ID, "Nhap sai PIN 3 lan! Tam khoa dieu khien trong 60 giay.", "");
-        } else {
-          bot.sendMessage(CHAT_ID, "Sai ma PIN! (Lan " + String(wrongPinAttempts) + "/3). Cu phap: /disarm <PIN>", "");
-        }
+        Serial.println("DISARM " + inputPin); // STM32 kiem tra; dung -> "DISARMED", sai -> "PINBAD"
+        bot.sendMessage(chat_id, "Da gui PIN den STM32 de kiem tra...", "");
       }
     }
     // 4. Lệnh CHỤP ẢNH TỨC THÌ
@@ -271,6 +269,10 @@ void checkUartFromSTM32() {
       else if (line == "DISARMED") {
         currentSystemState = "DISARMED";
         bot.sendMessage(CHAT_ID, "He thong da chuyen sang: TAT CANH GAC (DISARMED).", "");
+      }
+      // [SUA] STM32 bao PIN tu xa sai (hoac lenh tu xa dang bi khoa 60 s sau 3 lan sai)
+      else if (line == "PINBAD") {
+        bot.sendMessage(CHAT_ID, "Sai PIN! Sai 3 lan lien tiep thi STM32 khoa lenh tu xa 60 giay.", "");
       }
     }
   }
